@@ -11,6 +11,7 @@ import { setupBusses } from './schema/busses.js';
 import { setupMains } from './schema/mains.js';
 import { setupMatricies } from './schema/matricies.js';
 import { setupMuteGroups } from './schema/mute_groups.js';
+import { Heartbeat } from './heartbeat.js';
 
 // variable used to define if we're writing data to the file
 var writeData = false
@@ -24,7 +25,9 @@ export class ModuleInstance extends InstanceBase<any> {
 	pendingTreeSearches: any = []
 	fileContents: string = ""
 	dataGatherIntervalId: any = null
+	subscribeIntervalId: any = null
 	seenWing: boolean = false
+	heartbeat = new Heartbeat(5 * 1000, () => this.sendOSC('/?', []), (alive) => this.onHeartbeat(alive))
 	
 	constructor(internal: any) {
 		super(internal)
@@ -153,9 +156,9 @@ export class ModuleInstance extends InstanceBase<any> {
 		this.dataGatherIntervalId = setInterval(() => {
 			if (requests.length == 0) {
 				clearInterval(this.dataGatherIntervalId)
-				this.updateStatus(InstanceStatus.Ok)
+				this.heartbeat.start(2 * 1000)
 				this.subscribe()
-				setInterval(this.subscribe.bind(this), 7 * 1000)
+				this.subscribeIntervalId = setInterval(this.subscribe.bind(this), 7 * 1000)
 				return
 			}
 			// do 10 per second
@@ -172,10 +175,28 @@ export class ModuleInstance extends InstanceBase<any> {
 	private subscribe() {
 		this.sendOSCString("/*S", "")
 	}
-	
+
+	private onHeartbeat(alive: boolean) {
+		if (alive) {
+			this.updateStatus(InstanceStatus.Ok)
+			return
+		}
+		this.log('warn', 'WING stopped answering')
+		this.updateStatus(InstanceStatus.ConnectionFailure, 'No answer from WING')
+	}
+
+	private stopTimers() {
+		this.heartbeat.stop()
+		if (this.subscribeIntervalId) {
+			clearInterval(this.subscribeIntervalId)
+			this.subscribeIntervalId = null
+		}
+	}
+
 	// When module gets deleted
 	async destroy() {
 		this.log('debug', 'destroy')
+		this.stopTimers()
 	}
 
 	async configUpdated(config: any) {
@@ -200,6 +221,7 @@ export class ModuleInstance extends InstanceBase<any> {
 
 	connect(config: any) {
 		this.log('debug', 'connect')
+		this.stopTimers()
 		if (this.dataGatherIntervalId) {
 			clearInterval(this.dataGatherIntervalId)
 			this.dataGatherIntervalId = null
@@ -265,6 +287,7 @@ export class ModuleInstance extends InstanceBase<any> {
 
 	onOscMessage(address: string, args: OSCArgument[]) {
 		address = address.toLowerCase()
+		this.heartbeat.answered()
 		if (this.pendingOscRequests[address]) {
 			var callback = this.pendingOscRequests[address]
 			delete this.pendingOscRequests[address]
